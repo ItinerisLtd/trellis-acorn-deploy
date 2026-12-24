@@ -1,0 +1,328 @@
+---
+- name: Run the Acorn deploy hooks against a temporary release
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    test_env:
+      db_password: !unsafe 'a{{ b }}"c'
+      wp_env: production
+    test_default_paths:
+      - storage/acorn
+      - storage/acorn/framework/cache
+  environment:
+    PATH: "{{ test_root.path | default('') }}/bin:{{ lookup('env', 'PATH') }}"
+  tasks:
+    - name: Create a temporary Trellis project
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: trellis-acorn-deploy
+      register: test_root
+
+    - name: Create the release and the WP-CLI stand-in directories
+      ansible.builtin.file:
+        path: "{{ test_root.path }}/{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - bin
+        - releases/1/web
+        - releases/2/web
+
+    - name: Install a stand-in for WP-CLI that writes where Acorn does
+      ansible.builtin.copy:
+        src: stubs/wp
+        dest: "{{ test_root.path }}/bin/wp"
+        mode: '0755'
+
+    - name: Set the facts Trellis provides
+      ansible.builtin.set_fact:
+        deploy_helper:
+          new_release_path: "{{ test_root.path }}/releases/1"
+        site_env: "{{ test_env }}"
+
+    - name: A missing deploy_build_before hook stops the deploy before the site uses the new release
+      block:
+        - name: Run the deploy_build_after hook on its own
+          ansible.builtin.include_tasks: ../tasks/storage.yml  # noqa: no-relative-paths
+
+        - name: Record that the hook did not fail
+          ansible.builtin.set_fact:
+            test_was_missing_hook_accepted: true
+      rescue:
+        - name: Check the message names the missing hook
+          ansible.builtin.assert:
+            that:
+              - "'site-env.yml' in ansible_failed_result.msg"
+              - "'deploy_build_before' in ansible_failed_result.msg"
+
+    - name: A storage path from elsewhere does not hide a missing deploy_build_before hook
+      block:
+        - name: Set a storage path outside this release
+          ansible.builtin.set_fact:
+            site_env: "{{ test_env | combine({'acorn_storage_path': '/srv/www/example.com/web/app/cache/acorn'}) }}"
+
+        - name: Run the deploy_build_after hook on its own
+          ansible.builtin.include_tasks: ../tasks/storage.yml  # noqa: no-relative-paths
+
+        - name: Record that the hook did not fail
+          ansible.builtin.set_fact:
+            test_was_other_path_accepted: true
+      rescue:
+        - name: Check the message names the missing hook
+          ansible.builtin.assert:
+            that: "'site-env.yml' in ansible_failed_result.msg"
+
+    - name: Standalone, the three hooks run in deploy order
+      block:
+        - name: Run the deploy_build_before hook
+          ansible.builtin.include_tasks: ../tasks/site-env.yml  # noqa: no-relative-paths
+
+        - name: Check the storage path was added and the other values are unchanged
+          ansible.builtin.assert:
+            that:
+              - site_env.acorn_storage_path == test_root.path ~ '/releases/1/storage/acorn'
+              - site_env.db_password == test_env.db_password
+              - site_env.wp_env == 'production'
+              - site_env | length == 3
+
+        - name: Run the deploy_build_after hook twice
+          ansible.builtin.include_tasks: ../tasks/storage.yml  # noqa: no-relative-paths
+          loop: [1, 2]
+          loop_control:
+            loop_var: test_run
+
+        - name: Read the storage directories
+          ansible.builtin.stat:
+            path: "{{ deploy_helper.new_release_path }}/storage/acorn/{{ item }}"
+          register: test_storage
+          loop:
+            - ''
+            - framework
+            - framework/cache
+            - framework/cache/data
+            - framework/sessions
+            - framework/views
+            - logs
+
+        - name: Check the directories are private and the writable paths have no duplicates
+          ansible.builtin.assert:
+            that:
+              - test_storage.results | rejectattr('stat.exists') | list | length == 0
+              - test_storage.results | map(attribute='stat.mode') | unique == ['0750']
+              - trellis_read_only_releases_writable_paths == test_default_paths
+
+        - name: Run the deploy_finalize_after hook
+          ansible.builtin.include_tasks: ../tasks/optimize.yml  # noqa: no-relative-paths
+          vars:
+            wp_installed:
+              rc: 0
+
+        - name: Read the WP-CLI calls
+          ansible.builtin.slurp:
+            src: "{{ test_root.path }}/wp.log"
+          register: test_wp_log
+
+        - name: Read the release directory
+          ansible.builtin.stat:
+            path: "{{ deploy_helper.new_release_path }}"
+          register: test_release
+
+        - name: Check optimize ran once in the release, which stays writable
+          ansible.builtin.assert:
+            that:
+              - (test_wp_log.content | b64decode).splitlines() == [deploy_helper.new_release_path ~ ' acorn optimize']
+              - test_release.stat.mode == '0755'
+
+    - name: Optimize is skipped when WordPress is not installed
+      block:
+        - name: Run the deploy_finalize_after hook
+          ansible.builtin.include_tasks: ../tasks/optimize.yml  # noqa: no-relative-paths
+          vars:
+            wp_installed:
+              rc: 1
+
+        - name: Read the WP-CLI calls
+          ansible.builtin.slurp:
+            src: "{{ test_root.path }}/wp.log"
+          register: test_wp_log_not_installed
+
+        - name: Check WP-CLI was not called again
+          ansible.builtin.assert:
+            that: test_wp_log_not_installed.content == test_wp_log.content
+
+    - name: Optimize refuses to run without the WordPress installed check
+      block:
+        - name: Run the deploy_finalize_after hook
+          ansible.builtin.include_tasks: ../tasks/optimize.yml  # noqa: no-relative-paths
+
+        - name: Record that the hook did not fail
+          ansible.builtin.set_fact:
+            test_was_missing_check_accepted: true
+      rescue:
+        - name: Check the message
+          ansible.builtin.assert:
+            that: "'finalize-before.yml' in ansible_failed_result.msg"
+
+    - name: A failing optimize fails the deploy
+      block:
+        - name: Make the WP-CLI stand-in fail
+          ansible.builtin.copy:
+            content: ''
+            dest: "{{ test_root.path }}/wp-fails"
+            mode: '0644'
+
+        - name: Run the deploy_finalize_after hook
+          ansible.builtin.include_tasks: ../tasks/optimize.yml  # noqa: no-relative-paths
+          vars:
+            wp_installed:
+              rc: 0
+
+        - name: Record that the hook did not fail
+          ansible.builtin.set_fact:
+            test_was_failure_ignored: true
+      rescue:
+        - name: Check WP-CLI caused the failure
+          ansible.builtin.assert:
+            that: ansible_failed_result.rc == 1
+      always:
+        - name: Repair the WP-CLI stand-in
+          ansible.builtin.file:
+            path: "{{ test_root.path }}/wp-fails"
+            state: absent
+
+    - name: The main tasks file explains the wiring
+      block:
+        - name: Run the main tasks file
+          ansible.builtin.include_tasks: ../tasks/main.yml  # noqa: no-relative-paths
+
+        - name: Record that the file did not fail
+          ansible.builtin.set_fact:
+            test_was_main_accepted: true
+      rescue:
+        - name: Check the message names the three hooks
+          ansible.builtin.assert:
+            that:
+              - "'site-env.yml' in ansible_failed_result.msg"
+              - "'storage.yml' in ansible_failed_result.msg"
+              - "'optimize.yml' in ansible_failed_result.msg"
+
+    - name: Check every expected failure happened
+      ansible.builtin.assert:
+        that:
+          - test_was_missing_hook_accepted is not defined
+          - test_was_other_path_accepted is not defined
+          - test_was_missing_check_accepted is not defined
+          - test_was_failure_ignored is not defined
+          - test_was_main_accepted is not defined
+
+    - name: An empty writable paths variable is accepted
+      block:
+        - name: Set the variable without a value
+          ansible.builtin.set_fact:
+            trellis_read_only_releases_writable_paths: null
+
+        - name: Run the deploy_build_after hook
+          ansible.builtin.include_tasks: ../tasks/storage.yml  # noqa: no-relative-paths
+
+        - name: Check the paths were added
+          ansible.builtin.assert:
+            that: trellis_read_only_releases_writable_paths == test_default_paths
+
+    - name: Writable paths that differ only by case are kept
+      block:
+        - name: Set a path that differs from the default by case
+          ansible.builtin.set_fact:
+            trellis_read_only_releases_writable_paths: [Storage/Acorn]
+
+        - name: Run the deploy_build_after hook
+          ansible.builtin.include_tasks: ../tasks/storage.yml  # noqa: no-relative-paths
+
+        - name: Check both paths are listed
+          ansible.builtin.assert:
+            that: trellis_read_only_releases_writable_paths == ['Storage/Acorn'] + test_default_paths
+
+    - name: Existing writable paths are kept
+      block:
+        - name: Set a path the site already needs
+          ansible.builtin.set_fact:
+            trellis_read_only_releases_writable_paths: [web/app/example]
+
+        - name: Run the deploy_build_after hook
+          ansible.builtin.include_tasks: ../tasks/storage.yml  # noqa: no-relative-paths
+
+        - name: Check the paths were joined
+          ansible.builtin.assert:
+            that: trellis_read_only_releases_writable_paths == ['web/app/example'] + test_default_paths
+
+    - name: Optimize works after the release is locked
+      block:
+        - name: Lock the release except its writable paths
+          ansible.builtin.command: "{{ item }}"
+          changed_when: true
+          loop:
+            - chmod -R a-w {{ deploy_helper.new_release_path }}
+            - chmod -R u+w {{ deploy_helper.new_release_path }}/storage/acorn
+
+        - name: Run the deploy_finalize_after hook
+          ansible.builtin.include_tasks: ../tasks/optimize.yml  # noqa: no-relative-paths
+          vars:
+            wp_installed:
+              rc: 0
+      always:
+        - name: Unlock the release
+          ansible.builtin.command: chmod -R u+w {{ deploy_helper.new_release_path }}
+          changed_when: true
+
+    - name: A custom storage path is used by both build hooks
+      vars:
+        trellis_acorn_deploy_storage_relative_path: var/acorn
+      block:
+        - name: Start a new release
+          ansible.builtin.set_fact:
+            deploy_helper:
+              new_release_path: "{{ test_root.path }}/releases/2"
+            trellis_read_only_releases_writable_paths: []
+
+        - name: Run the build hooks
+          ansible.builtin.include_tasks: ../tasks/{{ test_hook }}.yml  # noqa: no-relative-paths
+          loop: [site-env, storage]
+          loop_control:
+            loop_var: test_hook
+
+        - name: Read the custom storage directory
+          ansible.builtin.stat:
+            path: "{{ deploy_helper.new_release_path }}/var/acorn/framework/cache"
+          register: test_custom_storage
+
+        - name: Check the custom path
+          ansible.builtin.assert:
+            that:
+              - test_custom_storage.stat.isdir
+              - site_env.acorn_storage_path == deploy_helper.new_release_path ~ '/var/acorn'
+              - trellis_read_only_releases_writable_paths == ['var/acorn', 'var/acorn/framework/cache']
+
+    - name: An empty storage path falls back to the default
+      vars:
+        trellis_acorn_deploy_storage_relative_path: null
+      block:
+        - name: Clear the writable paths
+          ansible.builtin.set_fact:
+            trellis_read_only_releases_writable_paths: []
+
+        - name: Run the build hooks
+          ansible.builtin.include_tasks: ../tasks/{{ test_hook }}.yml  # noqa: no-relative-paths
+          loop: [site-env, storage]
+          loop_control:
+            loop_var: test_hook
+
+        - name: Check the default path was used
+          ansible.builtin.assert:
+            that:
+              - site_env.acorn_storage_path == deploy_helper.new_release_path ~ '/storage/acorn'
+              - trellis_read_only_releases_writable_paths == test_default_paths
+
+    - name: Remove the temporary project
+      ansible.builtin.file:
+        path: "{{ test_root.path }}"
+        state: absent

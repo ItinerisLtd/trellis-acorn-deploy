@@ -1,0 +1,8 @@
+---
+# Trellis writes `site_env` to the release `.env` straight after the `deploy_build_before` hooks.
+- name: Point Acorn at the storage directory outside the web root
+  ansible.builtin.set_fact:  # noqa: var-naming[no-role-prefix]
+    site_env: >-
+      {{ site_env | combine({'acorn_storage_path': deploy_helper.new_release_path ~ '/'
+      ~ (trellis_acorn_deploy_storage_relative_path | default('storage/acorn', true))}) }}
+  no_log: true

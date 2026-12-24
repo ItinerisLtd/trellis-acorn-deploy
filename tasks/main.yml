@@ -1,0 +1,9 @@
+---
+# The role acts at three points of a deploy, so each hook has its own tasks file.
+- name: Explain how to wire the role
+  ansible.builtin.fail:
+    msg: >-
+      Do not use tasks/main.yml.
+      Add tasks/site-env.yml to deploy_build_before, tasks/storage.yml to deploy_build_after
+      and tasks/optimize.yml to deploy_finalize_after.
+      See the Usage section of the README.
