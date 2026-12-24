@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Stands in for WP-CLI: logs each call, then writes a file where Acorn caches its config.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+echo "${PWD} $*" >>"${ROOT}/wp.log"
+
+if [[ -e "${ROOT}/wp-fails" ]]; then
+	exit 1
+fi
+
+echo 'cached' >storage/acorn/framework/cache/config.php

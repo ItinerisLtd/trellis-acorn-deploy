@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  namespace: itinerisltd
+  role_name: trellis_acorn_deploy
+  author: Lee Hanbury-Pickett
+  description: Keep Acorn storage outside the web root and run Acorn optimize during Trellis deploys
+  company: ItinerisLtd
+  license: MIT
+  min_ansible_version: '2.10'
+  platforms:
+    - name: Ubuntu
+      versions:
+        - all
+  galaxy_tags:
+    - acorn
+    - bedrock
+    - roots
+    - sage
+    - security
+    - trellis
+    - wordpress
+dependencies: []

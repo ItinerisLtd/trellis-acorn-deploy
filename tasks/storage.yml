@@ -1,0 +1,38 @@
+---
+# Trellis skips hook files it cannot find, which would leave Acorn storage inside the web root.
+- name: Stop when the .env does not point Acorn at this release
+  ansible.builtin.assert:
+    that: >-
+      site_env.acorn_storage_path | default('') == deploy_helper.new_release_path ~ '/'
+      ~ (trellis_acorn_deploy_storage_relative_path | default('storage/acorn', true))
+    fail_msg: >-
+      ACORN_STORAGE_PATH is not set to the storage directory in this release.
+      Check that tasks/site-env.yml is in deploy_build_before and that the path is right.
+    quiet: true
+
+- name: Prepare the Acorn storage directory
+  vars:
+    trellis_acorn_deploy_path: "{{ trellis_acorn_deploy_storage_relative_path | default('storage/acorn', true) }}"
+  block:
+    # Acorn creates these only at its default storage path.
+    # They are private because the cached config holds secrets from the .env.
+    - name: Create the Acorn storage directories
+      ansible.builtin.file:
+        path: "{{ deploy_helper.new_release_path }}/{{ trellis_acorn_deploy_path }}/{{ item }}"
+        state: directory
+        mode: '0750'
+      loop:
+        - ''
+        - framework
+        - framework/cache
+        - framework/cache/data
+        - framework/sessions
+        - framework/views
+        - logs
+
+    # Read by itinerisltd.trellis_read_only_releases, and harmless without it.
+    - name: Keep the Acorn storage directories writable in read-only releases
+      ansible.builtin.set_fact:  # noqa: var-naming[no-role-prefix]
+        trellis_read_only_releases_writable_paths: >-
+          {{ (trellis_read_only_releases_writable_paths | default([], true)
+          + [trellis_acorn_deploy_path, trellis_acorn_deploy_path ~ '/framework/cache']) | unique(case_sensitive=true) }}
