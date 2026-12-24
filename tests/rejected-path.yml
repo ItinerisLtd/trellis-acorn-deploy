@@ -1,0 +1,15 @@
+---
+- name: A storage path outside the release or inside the web root stops the deploy
+  block:
+    - name: Run the deploy_build_before hook
+      ansible.builtin.include_tasks: ../tasks/site-env.yml  # noqa: no-relative-paths
+      vars:
+        trellis_acorn_deploy_storage_relative_path: "{{ test_path }}"
+
+    - name: Record that the path was accepted
+      ansible.builtin.set_fact:
+        test_accepted_paths: "{{ test_accepted_paths | default([]) + [test_path] }}"
+  rescue:
+    - name: Check the message names the variable
+      ansible.builtin.assert:
+        that: "'trellis_acorn_deploy_storage_relative_path' in ansible_failed_result.msg"
