@@ -1,0 +1,17 @@
+---
+# `wp_installed` comes from `roles/deploy/hooks/finalize-before.yml`, which stays in `deploy_finalize_before`.
+- name: Stop when the WordPress installed check has not run
+  ansible.builtin.assert:
+    that: wp_installed is defined
+    fail_msg: >-
+      wp_installed is not set.
+      Keep roles/deploy/hooks/finalize-before.yml in deploy_finalize_before,
+      because that hook runs the WordPress installed check.
+    quiet: true
+
+- name: Run Acorn optimize
+  ansible.builtin.command: wp acorn optimize
+  args:
+    chdir: "{{ deploy_helper.new_release_path }}"
+  changed_when: true
+  when: wp_installed.rc == 0

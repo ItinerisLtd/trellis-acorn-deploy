@@ -1,0 +1,23 @@
+---
+- name: Stop when the Acorn storage path is outside the release or inside the web root
+  vars:
+    trellis_acorn_deploy_path: "{{ trellis_acorn_deploy_storage_relative_path | default('storage/acorn', true) }}"
+    trellis_acorn_deploy_public_path: "{{ project_public_path | default('web', true) }}"
+  ansible.builtin.assert:
+    that:
+      - trellis_acorn_deploy_path is not search('(^|/)[.]{0,2}(/|$)')
+      - (('/' ~ trellis_acorn_deploy_path) | relpath('/' ~ trellis_acorn_deploy_public_path)).split('/')[0] == '..'
+    fail_msg: >-
+      trellis_acorn_deploy_storage_relative_path must be a path inside the release and outside the web root,
+      such as storage/acorn.
+      It cannot start or end with a slash, or contain empty, . or .. segments.
+      The web root of this site is {{ trellis_acorn_deploy_public_path }}, relative to the release.
+    quiet: true
+
+# Trellis writes `site_env` to the release `.env` straight after the `deploy_build_before` hooks.
+- name: Point Acorn at the storage directory outside the web root
+  ansible.builtin.set_fact:  # noqa: var-naming[no-role-prefix]
+    site_env: >-
+      {{ site_env | combine({'acorn_storage_path': deploy_helper.new_release_path ~ '/'
+      ~ (trellis_acorn_deploy_storage_relative_path | default('storage/acorn', true))}) }}
+  no_log: true
